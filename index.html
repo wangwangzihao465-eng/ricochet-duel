@@ -47,7 +47,7 @@ header button{padding:6px 1.2vmax}
 <main id="game"><canvas id="arena"></canvas>
 <header><button id="help">认怂 2</button><b id="mine"></b><span id="stage"></span><em id="enemy"></em><button id="pause">Ⅱ</button><button id="sound">音效 开</button></header>
 <div id="pad"><div id="nub"></div></div><button id="fire">开火</button>
-<section id="menu"><small>RICOCHET / DUEL</small><h1 id="titleText">折线战场</h1><p id="desc">薄荷绿是你　·　击毁红色守卫，连闯五关<br>左摇杆移动瞄准，右手开火，注意反弹自伤<br>为降低难度，AI 每 3 秒最多开火一次，场上最多 2 发<br>你每 0.4 秒可开火一次，场上最多 5 发<br>左上角「认怂」可加盾，每局限两次</p><div><button id="cancel" hidden>取消</button><button id="go">开始挑战　▶</button></div></section>
+<section id="menu"><small>RICOCHET / DUEL</small><h1 id="titleText">折线战场</h1><p id="desc">薄荷绿是你　·　击毁红色守卫，连闯五关<br>左摇杆移动瞄准，右手开火，注意反弹自伤<br>为降低难度，AI 每 3 秒最多开火一次，场上最多 2 发<br>你每 0.4 秒可开火一次，场上最多 5 发<br>左上角「认怂」可加盾，前四关每局两次，终关一次</p><div><button id="cancel" hidden>取消</button><button id="go">开始挑战　▶</button></div></section>
 </main>
 <script>
 'use strict';
@@ -56,6 +56,8 @@ const $=id=>document.getElementById(id), C=$('arena'), ctx=C.getContext('2d'), b
  pi=Math.PI, D=pi*2, cos=Math.cos,sin=Math.sin,rand=Math.random, dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),
  pad=$('pad'),nub=$('nub'),menu=$('menu'),fire=$('fire');
 let uses=0;
+const limit=()=>level===5?1:2;
+const protectedPlayer=()=>player.shield+player.bonus>0;
 let W,H,level=1,grid,edges,links,player,bot,shots,items,clock,nextDrop,scale,particles,
  mode='intro',keys={},joy=null,held=null,audio,muted=false,loss=0,plan,aimAt;
 const speed=t=>t.boost>clock?3.08:2.2;
@@ -139,8 +141,63 @@ function route(){
  if(v.x===here.x&&Math.abs(bot.x-here.x)>.21||v.y===here.y&&Math.abs(bot.y-here.y)>.21)return here;
  return v
 }
+// Retreat along open corridors. Compare reachable cells, not raw wall distance.
+function escapeTarget(){
+ const from=cell(bot),queue=[from],depth=[],first=[];
+ depth[from]=0;let best=-Infinity,pick=from;
+ const future={x:player.x+player.vx*.32,y:player.y+player.vy*.32};
+ for(let n=0;n<queue.length;n++){
+  const i=queue[n],p=center(i);
+  if(i!==from){
+   const gap=dist(p,future),initial=dist(center(first[i]),player);
+   const value=gap+initial*.8+links[i].length*.27-depth[i]*.31-(links[i].length===1?1.6:0);
+   if(value>best){best=value;pick=first[i]}
+  }
+  if(depth[i]>=4)continue;
+  for(const j of links[i])if(depth[j]==null){
+   first[j]=i===from?j:first[i];depth[j]=depth[i]+1;queue.push(j)
+  }
+ }
+ const p=center(pick),h=center(from);
+ if(p.x===h.x&&Math.abs(bot.x-h.x)>.21||p.y===h.y&&Math.abs(bot.y-h.y)>.21)return h;
+ return p
+}
+function evadeFinal(){
+ const gap=dist(player,bot),safe=protectedPlayer()?3.35:1.95;
+ const target=gap<safe?escapeTarget():route();
+ const bearing=Math.atan2(target.y-bot.y,target.x-bot.x);
+ let best=-Infinity,winner;
+ const vx=player.vx/120,vy=player.vy/120,step=speed(bot)/120;
+ // Short rollouts use the actual movement integrator including wall sliding.
+ const choices=shots.length?32:12;
+ for(let i=-1;i<choices;i++){
+  const a=bearing+D*i/choices,dx=i<0?0:cos(a),dy=i<0?0:sin(a);
+  const p={x:bot.x,y:bot.y};
+  let score=(dx*plan.x+dy*plan.y)*.15;
+  for(let k=1;k<=120;k++){
+   if(k<=48)move(p,dx*step,dy*step);
+   if(k===12||k===36){
+    const away=Math.hypot(p.x-player.x-vx*k,p.y-player.y-vy*k);
+    score-=dist(p,target)*(k===12?6:2);
+    score-=Math.max(0,Math.min(safe,1.7)-away)*(protectedPlayer()?12:6);
+    if(!shots.length&&k===36)break
+   }
+   for(let j=0;j<shots.length;j++){
+    const s=shots[j],u=(s.k+k)*2;
+    if(u>=s.data.length)continue;
+    const x=p.x-s.data[u],y=p.y-s.data[u+1],r=s.blast?.39:.233,d=x*x+y*y;
+    if(d<r*r){score-=1e7/(k*k);break}
+    if(d<.25)score-=(.25-d)*8/(k+2)
+   }
+   if(score<best-.5)break
+  }
+  if(score>best){best=score;winner={x:dx,y:dy}}
+ }
+ plan=winner
+}
 function dodge(){
- const target=route(),base=Math.atan2(target.y-bot.y,target.x-bot.x),hard=level>1;
+ if(level===5)return evadeFinal();
+ const target=protectedPlayer()&&dist(player,bot)<2.6?escapeTarget():route(),base=Math.atan2(target.y-bot.y,target.x-bot.x),hard=level>1;
  if(!shots.length){
   plan=dist(bot,player)<1.45&&path(bot,Math.atan2(player.y-bot.y,player.x-bot.x),8)!==null&&target===player?{x:0,y:0}:{x:cos(base),y:sin(base)};
   return
@@ -167,8 +224,38 @@ function dodge(){
  }
  plan=winner
 }
+// Intercept in motion, including when reversing, with bank shots as fallback.
+function counterfire(){
+ const forecast={x:player.x,y:player.y},ticks=240;
+ const px=new Float32Array(ticks+1),py=new Float32Array(ticks+1);
+ const direct=Math.atan2(player.y-bot.y,player.x-bot.x);
+ let aim=direct,error=Infinity;
+ for(let k=muzzle+1;k<=ticks;k++){
+  if(k<110)move(forecast,player.vx/120,player.vy/120);
+  px[k]=forecast.x;py[k]=forecast.y;
+  const e=Math.abs(dist(forecast,bot)-(k+1)*stride);
+  if(e<error){error=e;aim=Math.atan2(forecast.y-bot.y,forecast.x-bot.x)}
+ }
+ let best=Infinity,angle;
+ for(let i=-2;i<80;i++){
+  const a=i===-2?aim:i===-1?direct:direct+i*D/80;
+  const pathData=path(bot,a,ticks);
+  if(!pathData)continue;
+  for(let k=muzzle+1;k<=ticks;k+=2){
+   const x=pathData[2*k],y=pathData[2*k+1],dt=(k-muzzle)/120;
+   if(k>14&&(x-bot.x)**2+(y-bot.y)**2<.07)break;
+   const d=(x-px[k])**2+(y-py[k])**2;
+   const score=d+dt*.052;
+   if(d<(bot.ammo===3?.13:.052)&&score<best){best=score;angle=a;break}
+  }
+  if(i===-1&&best<.07)break
+ }
+ if(angle!==undefined)shoot(bot,angle);
+ aimAt=clock+(dist(player,bot)<3?5:12)
+}
 function attack(){
  if(clock<bot.ready||clock<aimAt)return;
+ if(level===5)return counterfire();
  aimAt=clock+(level===1?45:15);
  let best=Infinity,angle,hard=level>1||bot.sight>clock,range=hard?64:16;
  let direct=Math.atan2(player.y-bot.y,player.x-bot.x);
@@ -203,7 +290,8 @@ function tick(){
  if(held!=null||keys.Space)shoot(player,player.a);
  if(clock%(level===1&&shots.length?36:shots.length?2:4)===1){if(level>1||!shots.length||rand()>.25)dodge()}
  drive(bot,plan.x,plan.y);
- if(plan.x||plan.y)bot.a=Math.atan2(plan.y,plan.x);
+ if(level===5&&dist(bot,player)<4)bot.a=Math.atan2(player.y-bot.y,player.x-bot.x);
+ else if(plan.x||plan.y)bot.a=Math.atan2(plan.y,plan.x);
  attack();
  if(clock>=nextDrop){
   let p=center(Math.floor(rand()*W*H));
@@ -213,7 +301,13 @@ function tick(){
  }
  for(let t of [player,bot])for(let i=items.length-1;i>=0;i--){
   let p=items[i];if(dist(p,t)>.42)continue;
-  if(!p.type)t.shield=1;
+  if(!p.type){
+   if(t===player&&level===5){
+    if(uses>=limit())continue;
+    uses++
+   }
+   t.shield=1
+  }
   else if(p.type===1)t.boost=clock+600;
   else if(p.type===2)t.sight=clock+720;
   else t.ammo=p.type;
@@ -286,7 +380,7 @@ function draw(){
  }
  for(let p of particles){let d=(35-p.life)*.022;dot(p.x+cos(p.a)*d,p.y+sin(p.a)*d,.06*p.life/35,p.color)}
  let status=t=>[t.shield+t.bonus?'盾×'+(t.shield+t.bonus):'',t.boost>clock?'加速':'',t.sight>clock?'瞄准':'',names[t.ammo]||''].filter(Boolean).join(' ');
- $('help').textContent=uses===2?'已认怂两次':'认怂 '+(2-uses);$('help').disabled=uses>=2;
+ $('help').textContent=uses>=limit()?'加盾已用完':'认怂 '+(limit()-uses);$('help').disabled=uses>=limit();
  $('mine').textContent='你 '+status(player);$('enemy').textContent='AI '+status(bot)+' '+Math.max(0,(bot.ready-clock)/120).toFixed(1)+'s';
  $('stage').textContent='关卡 0'+level+' / 05 · '+(level===1?'训练':'精英');
 }
@@ -301,22 +395,22 @@ function modal(title,desc,ok,cancel){
 }
 function brief(){
  mode='brief';draw();
- modal('第 '+level+' 关  /  05','本关 AI 智力水平约等于'+ranks[level-1]+'（趣味评级）','进入战场　▶')
+ modal('第 '+level+' 关  /  05','本关 AI 智力水平约等于'+ranks[level-1]+'（趣味评级）'+(level===5?' · 道具与认怂共用一次加盾机会':''),'进入战场　▶')
 }
 function resume(){
  release();menu.hidden=true;mode='play';tone(650)
 }
 $('help').onclick=()=>{
- if(mode!=='play'||uses>=2)return;
+ if(mode!=='play'||uses>=limit())return;
  release();mode='assist';
- modal('我承认我怂了，给我降低点难度','增加一层护盾，可挡一次敌弹或自己的反弹。剩余 '+(2-uses)+' 次。','确定','取消')
+ modal('我承认我怂了，给我降低点难度','增加一层护盾，可挡一次敌弹或自己的反弹。剩余 '+(limit()-uses)+' 次。','确定','取消')
 };
 $('cancel').onclick=resume;
 function panel(){
  menu.className='';$('cancel').hidden=true;
  let [title,label]=({pause:['战斗暂停','继续'],loss:['装甲被击穿','重试本关'],win:['守卫已击毁','下一关'],done:['五关通关','再来一次']})[mode];
  $('titleText').textContent=title;$('go').textContent=label;
- $('desc').textContent='第 '+level+' 关　·　阵亡 '+loss+' 次　·　留意反弹回来的炮弹';menu.hidden=false
+ $('desc').textContent='第 '+level+' 关　·　阵亡 '+loss+' 次　·　'+(mode==='loss'&&loss===1?'小提示：重试时点左上角「认怂」可加护盾':'留意反弹回来的炮弹');menu.hidden=false
 }
 function pauseGame(){if(mode==='play'){mode='pause';release();panel()}}
 $('pause').onclick=pauseGame;
@@ -325,8 +419,8 @@ $('go').onclick=()=>{
  if(!audio&&window.AudioContext)audio=new AudioContext();
  audio?.resume();
  if(mode==='assist'||mode==='again'){
-  if(uses<2){player.bonus++;uses++;draw()}
-  if(uses===1){
+  if(uses<limit()){player.bonus++;uses++;draw()}
+  if(uses<limit()){
    mode='again';modal('要不要再认怂一次？','已增加一层护盾。现在不加，稍后仍可使用。','再认怂一次','先不用');return
   }
   resume();return
