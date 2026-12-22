@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>折线战场 · Ricochet Duel</title>
+<style>
+*{box-sizing:border-box;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:radial-gradient(ellipse at center,#173041,#07101b 80%);color:#ecf6ff;font:600 clamp(12px,1.7vw,17px) system-ui;overflow:hidden}
+canvas,section,#rotate{position:fixed;inset:0;margin:auto}
+canvas{box-shadow:0 10px 60px #0008;top:34px}
+header{position:fixed;top:0;height:38px;width:100%;display:flex;align-items:center;justify-content:center;gap:3vw}
+b,em{color:#5ff4cc;font-style:normal}em{color:#ff826f}
+button,#pad{background:#142738;color:white;border:1px solid #456276;border-radius:10px;font:inherit;cursor:pointer;padding:7px 14px}
+#pad,#fire{width:min(14vw,33vh,168px);aspect-ratio:1;position:fixed;bottom:11%;border-radius:50%;display:grid;place-items:center;padding:0}
+#pad{left:1vw;background:repeating-radial-gradient(#122739 0 28%,#24465c 29% 30%);border:2px solid #375872}
+#nub{width:48%;aspect-ratio:1;border-radius:50%;background:linear-gradient(#83ffe1,#1c937f);box-shadow:0 4px 0 #0a5047,0 5px 20px #0009}
+#fire{right:1vw;background:#ffba51;color:#352511;border:5px solid #643e23;box-shadow:inset 0 -6px #d78538,0 0 0 3px #ffbf5c66;font-size:1.25em}
+#fire:active{transform:scale(.93)}
+section,#rotate{text-align:center;background:#06111de8;display:grid;place-content:center;justify-items:center}
+h1{font-size:clamp(30px,11vh,78px);letter-spacing:.11em;margin:.12em 0 .2em;font-weight:950}
+small{letter-spacing:4px;color:#66eaca}
+p{color:#bad1df;line-height:1.9;margin:0 0 1em}
+#go{background:#68f2ce;color:#062b2a;padding:.85em 3em;border:none;box-shadow:0 4px #269483}
+#rotate,[hidden]{display:none!important}
+@media(orientation:portrait){#rotate{display:grid!important;background:#091723;place-content:center}}
+</style>
+<canvas id="arena"></canvas>
+<header><b id="mine"></b><span id="stage"></span><em id="enemy"></em><button id="pause">Ⅱ</button><button id="sound">音效 开</button></header>
+<div id="pad"><div id="nub"></div></div><button id="fire">开火</button>
+<section id="menu"><small>RICOCHET / DUEL</small><h1 id="titleText">折线战场</h1><p id="desc">薄荷绿是你　·　击毁红色守卫，连闯五关<br>左摇杆移动瞄准，右键开火，注意反弹自伤<br>键盘 WASD / 方向键移动　空格射击</p><button id="go">开始挑战　▶</button></section>
+<div id="rotate">↻　请横屏游玩</div>
+<script>
+'use strict';
+// Original standalone mobile client for the MIT maze project. Grid units, 120 ticks/s.
+const $=id=>document.getElementById(id), C=$('arena'), ctx=C.getContext('2d'), bg=document.createElement('canvas'),
+ pi=Math.PI, D=pi*2, cos=Math.cos,sin=Math.sin,rand=Math.random, dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),
+ pad=$('pad'),nub=$('nub'),menu=$('menu'),fire=$('fire');
+let W,H,level=1,grid,edges,links,player,bot,shots,items,clock,nextDrop,scale,particles,
+ mode='intro',keys={},joy=null,held=null,audio,muted=false,loss=0,plan,aimAt;
+const speed=t=>t.boost>clock?3.08:2.2;
+function tone(f,d=.11){
+ if(!audio||muted)return;
+ let o=audio.createOscillator(),v=audio.createGain(),t=audio.currentTime;
+ o.connect(v).connect(audio.destination);o.frequency.value=f;o.frequency.exponentialRampToValueAtTime(f*.32,t+d);
+ v.gain.value=.08;v.gain.exponentialRampToValueAtTime(.001,t+d);o.start();o.stop(t+d)
+}
+function maze(){
+ W=7+2*level;H=4+level;
+ const N=W*H, candidates=[];
+ links=Array.from({length:N},()=>[]);edges=[];
+ for(let i=0;i<N;i++){
+  let x=i%W,y=Math.floor(i/W);
+  if(x) candidates.push([i,i-1,x,y,x,y+1]);
+  if(y) candidates.push([i,i-W,x,y,x+1,y])
+ }
+ for(let i=candidates.length-1;i;i--){let j=Math.floor(rand()*(i+1));[candidates[i],candidates[j]]=[candidates[j],candidates[i]]}
+ let group=Array.from({length:N},(_,i)=>i);
+ function root(i){while(group[i]!=i)i=group[i];return i}
+ for(let [i,j,...e] of candidates){
+  if(root(i)!=root(j)||rand()<.31){group[root(i)]=root(j);links[i].push(j);links[j].push(i)}
+  else edges.push(e)
+ }
+ edges.push([0,0,W,0],[0,H,W,H],[0,0,0,H],[W,0,W,H]);
+ grid=links.map((_,i)=>edges.filter(([a,b,c,d])=>a<=i%W+1&&c>=i%W&&b<=Math.floor(i/W)+1&&d>=Math.floor(i/W)));
+}
+const cell=t=>Math.floor(t.x)+W*Math.floor(t.y),center=i=>({x:i%W+.5,y:Math.floor(i/W)+.5});
+function blocked(x,y,r){
+ if(x<=r||y<=r||x>=W-r||y>=H-r)return true;
+ const local=grid[Math.floor(x)+W*Math.floor(y)];
+ for(let k=0;k<local.length;k++){
+  let e=local[k];if(x>e[0]-r&&x<e[2]+r&&y>e[1]-r&&y<e[3]+r)return true
+ }
+ return false
+}
+function move(t,x,y){
+ if(!blocked(t.x+x,t.y,.246))t.x+=x;
+ if(!blocked(t.x,t.y+y,.246))t.y+=y
+}
+function init(){
+ do{maze()}while(!edges.some(([a,b,c,d])=>((a-.5)*(H-1)-(b-.5)*(W-1))*((c-.5)*(H-1)-(d-.5)*(W-1))<=0&&a>0&&b>0&&a<W&&b<H));
+ function tank(i,a,color){return {...center(i),a,color,shield:false,boost:0,sight:0,ready:0,vx:0,vy:0}}
+ player=tank(0,0,'#53f3c4');bot=tank(W*H-1,pi,'#ff7260');bot.ready=360;
+ clock=aimAt=0;plan={x:0,y:0};shots=[];items=[];particles=[];nextDrop=960+rand()*840;resize()
+}
+// Cache actual flight coordinates so the planner and the rendered shell agree.
+function path(t,a,count=600){
+ let x=t.x,y=t.y,dx=cos(a)*.04,dy=sin(a)*.04,bounces=0,pass=t.ammo===4,inside=false;
+ let data=new Float32Array((count+1)*2);
+ for(let k=0;k<=count;k++){
+  const nextX=x+dx,nextY=y+dy;
+  if(pass&&nextX>.083&&nextX<W-.083&&nextY>.083&&nextY<H-.083&&(inside||blocked(nextX,nextY,.083))){
+   inside=blocked(nextX,nextY,.083);pass=inside;x=nextX;y=nextY
+  }else{
+  if(blocked(x+dx,y,.083)){dx=-dx;bounces++}
+  x+=dx;
+  if(blocked(x,y+dy,.083)){dy=-dy;bounces++}
+  y+=dy;
+  }
+  data[2*k]=x;data[2*k+1]=y;
+  if(k<6&&bounces)return null
+ }
+ return data
+}
+function shoot(t,a,data){
+ if(clock<t.ready||shots.filter(s=>s.t===t).length>=(t===bot?2:5))return;
+ data=data||path(t,a);if(!data)return;
+ t.a=a;t.ready=clock+(t===bot?360:48);
+ shots.push({t,data,k:5,blast:t.ammo===3});t.ammo=0;tone(t===player?270:170)
+}
+function route(){
+ let from=cell(bot),goal=cell(player);
+ for(let item of items)if(dist(bot,item)<3&&dist(bot,player)>3)goal=cell(item);
+ let q=[goal],prev=[];prev[goal]=goal;
+ for(let i=0;i<q.length&&prev[from]==null;i++)for(let j of links[q[i]])if(prev[j]==null){prev[j]=q[i];q.push(j)}
+ let v=center(prev[from]),here=center(from);
+ if(from===goal)return goal===cell(player)?player:v;
+ if(v.x===here.x&&Math.abs(bot.x-here.x)>.21||v.y===here.y&&Math.abs(bot.y-here.y)>.21)return here;
+ return v
+}
+function dodge(){
+ const target=route(),base=Math.atan2(target.y-bot.y,target.x-bot.x),hard=level>1;
+ if(!shots.length){
+  plan=dist(bot,player)<1.45&&path(bot,Math.atan2(player.y-bot.y,player.x-bot.x),8)!==null&&target===player?{x:0,y:0}:{x:cos(base),y:sin(base)};
+  return
+ }
+ let best=-Infinity,winner,step=speed(bot)/30,options=hard?32:8;
+ for(let i=-1;i<options;i++){
+  let a=base+i*D/options,dx=i<0?0:cos(a),dy=i<0?0:sin(a);
+  let sim={x:bot.x,y:bot.y},score=0;
+  for(let k=1;k<=(hard?90:14);k++){
+   if(k<=18)move(sim,dx*step,dy*step);
+   if(k===4)score-=dist(sim,target)*6;
+   if(k===14)score+=.15*links[cell(sim)].length;
+   for(let j=0;j<shots.length;j++){
+    let s=shots[j],n=2*(s.k+4*k);
+    if(n>=s.data.length)continue;
+    let x=s.data[n]-sim.x,y=s.data[n+1]-sim.y,d=x*x+y*y;
+    if(d<.39)score-=(d<.058?50:0)+( .39-d)*5/(k*.2+1);
+    if(d<.058)score-=1000000/(k*k*k); if(d<.28&&k<13)score-=60*(.28-d)/(k*k)
+   }
+   if(score<best-12)break
+  }
+  score+=.18*(dx*plan.x+dy*plan.y);
+  if(score>best){best=score;winner={x:dx,y:dy}}
+ }
+ plan=winner
+}
+function attack(){
+ if(clock<bot.ready||clock<aimAt)return;
+ aimAt=clock+(level===1?45:15);
+ let best=Infinity,angle,hard=level>1||bot.sight>clock,range=hard?64:16;
+ let direct=Math.atan2(player.y-bot.y,player.x-bot.x);
+ let lead=Math.min(.8,dist(bot,player)/4.8);
+ for(let i=-1;i<range;i++){
+  let a=i<0?Math.atan2(player.y+player.vy*lead-bot.y,player.x+player.vx*lead-bot.x):direct+i*D/range;
+  let p=path(bot,a,hard?240:120);if(!p)continue;
+  for(let k=7;k<p.length/2;k+=2){
+   let x=p[k*2],y=p[k*2+1],dt=Math.min(.85,(k-5)/120);
+   if(k>10&&Math.hypot(x-bot.x,y-bot.y)<.29)break;
+   let miss=Math.hypot(x-player.x-player.vx*dt,y-player.y-player.vy*dt);
+   if(miss<.22&&miss+k*.0015<best){best=miss+k*.0015;angle=a}
+  }
+ }
+ if(angle!==undefined)shoot(bot,angle+(hard?0:(rand()-.5)*.14))
+}
+function burst(t){
+ for(let i=0;i<18;i++)particles.push({x:t.x,y:t.y,a:rand()*D,life:35,color:t.color})
+}
+const names=['护盾','加速','瞄准','爆破','穿墙'];
+function tick(){
+ clock++;
+ let x=joy?joy.x:(+!!keys.ArrowRight||+!!keys.KeyD)-(+!!keys.ArrowLeft||+!!keys.KeyA),
+ y=joy?joy.y:(+!!keys.ArrowDown||+!!keys.KeyS)-(+!!keys.ArrowUp||+!!keys.KeyW);
+ let m=Math.hypot(x,y);
+ if(m>.1)player.a=Math.atan2(y,x);
+ function drive(t,x,y){
+  let ox=t.x,oy=t.y;move(t,x*speed(t)/120,y*speed(t)/120);
+  t.vx=(t.x-ox)*120;t.vy=(t.y-oy)*120;
+ }
+ drive(player,x/Math.max(m,1),y/Math.max(m,1));
+ if(held!=null||keys.Space)shoot(player,player.a);
+ if(clock%(level===1&&shots.length?36:shots.length?2:4)===1){if(level>1||!shots.length||rand()>.25)dodge()}
+ drive(bot,plan.x,plan.y);
+ if(plan.x||plan.y)bot.a=Math.atan2(plan.y,plan.x);
+ attack();
+ if(clock>=nextDrop){
+  let p=center(Math.floor(rand()*W*H));
+  if(items.length<2&&[bot,player,...items].every(t=>dist(t,p)>1)){
+   items.push({...p,type:Math.floor(rand()*5)});nextDrop=clock+960+rand()*840
+  }
+ }
+ for(let t of [player,bot])for(let i=items.length-1;i>=0;i--){
+  let p=items[i];if(dist(p,t)>.42)continue;
+  if(!p.type)t.shield=true;
+  else if(p.type===1)t.boost=clock+600;
+  else if(p.type===2)t.sight=clock+720;
+  else t.ammo=p.type;
+  items.splice(i,1);tone(890)
+ }
+ for(let i=shots.length-1;i>=0;i--){
+  let s=shots[i];s.k++;
+  if(2*s.k>=s.data.length){shots.splice(i,1);continue}
+  let pos={x:s.data[s.k*2],y:s.data[s.k*2+1]};
+  for(let t of [player,bot]){
+   if(dist(t,pos)>(s.blast ? .39 : .233)||s.t===t&&s.k<(s.blast?11:7))continue;
+   shots.splice(i,1);burst(t);tone(115,.33);
+   if(t.shield){t.shield=false;break}
+   if(t===player)loss++;
+   mode=t===player?'loss':level===5?'done':'win';release();setTimeout(()=>panel(),350);return
+  }
+ }
+ particles=particles.filter(p=>--p.life>0)
+}
+function resize(){
+ let ratio=Math.min(devicePixelRatio||1,2),unit=Math.min((innerWidth*.675)/(W+.3),(innerHeight-49)/(H+.3));
+ unit=Math.max(1,unit);scale=ratio*unit;
+ C.style.width=unit*(W+.3)+'px';C.style.height=unit*(H+.3)+'px';
+ bg.width=C.width=Math.ceil((W+.3)*scale);bg.height=C.height=Math.ceil((H+.3)*scale);
+ let b=bg.getContext('2d');b.scale(scale,scale);b.translate(.15,.15);
+ b.fillStyle='#102031';b.fillRect(-.15,-.15,W+.3,H+.3);
+ for(let i=0;i<W;i++)for(let j=0;j<H;j++){
+  b.fillStyle=(i+j)%2?'#20364a':'#1d3245';b.fillRect(i+.01,j+.01,.98,.98);
+  b.fillStyle='#405769';b.fillRect(i+.485,j+.485,.03,.03)
+ }
+ b.lineCap='square';
+ for(let [color,width,dy] of [['#0a1725',.145,.052],['#7392aa',.114,0],['#c1d5df',.066,-.018]]){
+  b.strokeStyle=color;b.lineWidth=width;b.beginPath();
+  for(let [a,y,c,d] of edges){b.moveTo(a,y+dy);b.lineTo(c,d+dy)}b.stroke()
+ }
+}
+function dot(x,y,r,c,ring=false){
+ ctx.beginPath();ctx.arc(x,y,r,0,D);
+ if(ring){ctx.strokeStyle=c;ctx.lineWidth=.028;ctx.stroke()}else{ctx.fillStyle=c;ctx.fill()}
+}
+function draw(){
+ ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(bg,0,0);ctx.scale(scale,scale);ctx.translate(.15,.15);
+ for(let p of items){
+  dot(p.x,p.y,.29,'#ffbd49');ctx.fillStyle='#382816';ctx.font='bold .22px sans-serif';ctx.textAlign='center';ctx.fillText(names[p.type],p.x,p.y+.075)
+ }
+ if(player.sight>clock){
+  let line=path(player,player.a,230);if(line)for(let i=10;i<line.length;i+=8)dot(line[i],line[i+1],.028,'#9affe5')
+ }
+ for(let s of shots)for(let k=s.k-4;k<=s.k;k++){
+  dot(s.data[k*2],s.data[k*2+1],(k-s.k+6)*.012,k===s.k?'#fff4be':s.t.color+'85')
+ }
+ for(let t of [player,bot]){
+  if(t===player&&mode==='loss'||t===bot&&['win','done'].includes(mode))continue;
+  ctx.save();ctx.translate(t.x,t.y);ctx.rotate(t.a);
+  if(t.shield)dot(0,0,.32,'#7ecaff',true);
+  if(t.boost>clock)dot(-.26,0,.08,'#ffbc46');
+  ctx.fillStyle='#06131d';ctx.fillRect(-.215,-.198,.43,.396);
+  ctx.fillStyle=t.color;
+  for(let j of [-.17,.11])for(let i=-.19;i<.19;i+=.08)ctx.fillRect(i,j,.066,.06);
+  ctx.fillRect(-.18,-.094,.34,.188);ctx.fillRect(.1,-.042,.23,.084);
+  dot(0,0,.13,'#071e28');dot(0,0,.095,t.color);dot(.024,-.027,.036,'#fff9');ctx.restore()
+ }
+ for(let p of particles){let d=(35-p.life)*.022;dot(p.x+cos(p.a)*d,p.y+sin(p.a)*d,.06*p.life/35,p.color)}
+ let status=t=>[t.shield?'护盾':'',t.boost>clock?'加速':'',t.sight>clock?'瞄准':'',names[t.ammo]||''].filter(Boolean).join(' ');
+ $('mine').textContent='你 '+status(player);$('enemy').textContent='AI '+status(bot)+' '+Math.max(0,(bot.ready-clock)/120).toFixed(1)+'s';
+ $('stage').textContent='关卡 0'+level+' / 05 · '+(level===1?'训练':'精英');
+}
+function release(){
+ joy=held=null;keys={};nub.style.transform=''
+}
+function panel(){
+ let [title,label]=({pause:['战斗暂停','继续'],loss:['装甲被击穿','重试本关'],win:['守卫已击毁','下一关'],done:['五关通关','再来一次']})[mode];
+ $('titleText').textContent=title;$('go').textContent=label;
+ $('desc').textContent='第 '+level+' 关　·　阵亡 '+loss+' 次　·　留意反弹回来的炮弹';menu.hidden=false
+}
+function pauseGame(){if(mode==='play'){mode='pause';release();panel()}}
+$('pause').onclick=pauseGame;
+$('sound').onclick=()=>{muted=!muted;$('sound').textContent=muted?'音效 关':'音效 开'};
+$('go').onclick=()=>{
+ if(!audio&&window.AudioContext)audio=new AudioContext();
+ audio?.resume();
+ if(mode==='win')level++;
+ if(mode==='done'){level=1;loss=0}
+ if(mode!=='pause'&&mode!=='intro')init();
+ mode='play';menu.hidden=true;tone(650)
+};
+function stick(e){
+ if(!joy||joy.id!==e.pointerId)return;
+ let r=pad.getBoundingClientRect(),x=e.clientX-r.left-r.width/2,y=e.clientY-r.top-r.height/2,
+ m=Math.hypot(x,y),f=Math.max(m,r.width*.29);
+ joy.x=m<5?0:x/f;joy.y=m<5?0:y/f;
+ nub.style.transform='translate('+joy.x*r.width*.27+'px,'+joy.y*r.width*.27+'px)'
+}
+pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);joy={id:e.pointerId};stick(e)};
+pad.onpointermove=stick;
+pad.onlostpointercapture=e=>{if(joy?.id===e.pointerId){joy=null;nub.style.transform=''}};
+fire.onpointerdown=e=>{fire.setPointerCapture(e.pointerId);held=e.pointerId;if(mode==='play')shoot(player,player.a)};
+fire.onlostpointercapture=e=>{if(held===e.pointerId)held=null};
+window.onkeydown=e=>{if(e.code==='Escape')pauseGame();if(mode==='play'){keys[e.code]=true;if(e.code==='Space')e.preventDefault()}};
+window.onkeyup=e=>keys[e.code]=false;
+window.onblur=pauseGame;document.onvisibilitychange=()=>{if(document.hidden)pauseGame()};
+window.onresize=()=>{if(innerHeight>innerWidth)pauseGame();resize();draw()};
+window.oncontextmenu=e=>e.preventDefault();
+let last=0,acc=0,paint=0;
+function frame(ms){
+ requestAnimationFrame(frame);
+ if(ms-last<4)return;
+ let dt=Math.min(80,ms-last);last=ms;
+ if(mode!=='play')return;
+ acc+=dt* .12;
+ while(acc>=1&&mode==='play'){tick();acc--}
+ if(ms>=paint-1||mode!=='play'){draw();paint=Math.max(ms-15,paint)+1000/60}
+}
+init();draw();requestAnimationFrame(frame)
+</script>
+<!-- Based on the maze project https://github.com/kneasle/tank-trouble
+MIT License
+
+Copyright (c) 2020 Ben White-Horne
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+</html>
