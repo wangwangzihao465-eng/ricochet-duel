@@ -5,7 +5,7 @@
 <style>
 *{box-sizing:border-box;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:radial-gradient(ellipse at center,#173041,#07101b 80%);color:#ecf6ff;font:600 clamp(12px,1.7vw,17px) system-ui;overflow:hidden}
-canvas,section,#rotate{position:fixed;inset:0;margin:auto}
+canvas,section{position:fixed;inset:0;margin:auto}
 canvas{box-shadow:0 10px 60px #0008;top:34px}
 header{position:fixed;top:0;height:38px;width:100%;display:flex;align-items:center;justify-content:center;gap:3vw}
 b,em{color:#5ff4cc;font-style:normal}em{color:#ff826f}
@@ -15,25 +15,47 @@ button,#pad{background:#142738;color:white;border:1px solid #456276;border-radiu
 #nub{width:48%;aspect-ratio:1;border-radius:50%;background:linear-gradient(#83ffe1,#1c937f);box-shadow:0 4px 0 #0a5047,0 5px 20px #0009}
 #fire{right:1vw;background:#ffba51;color:#352511;border:5px solid #643e23;box-shadow:inset 0 -6px #d78538,0 0 0 3px #ffbf5c66;font-size:1.25em}
 #fire:active{transform:scale(.93)}
-section,#rotate{text-align:center;background:#06111de8;display:grid;place-content:center;justify-items:center}
+section{text-align:center;background:#06111de8;display:grid;place-content:center;justify-items:center}
 h1{font-size:clamp(30px,11vh,78px);letter-spacing:.11em;margin:.12em 0 .2em;font-weight:950}
 small{letter-spacing:4px;color:#66eaca}
 p{color:#bad1df;line-height:1.9;margin:0 0 1em}
 #go{background:#68f2ce;color:#062b2a;padding:.85em 3em;border:none;box-shadow:0 4px #269483}
-#rotate,[hidden]{display:none!important}
-@media(orientation:portrait){#rotate{display:grid!important;background:#091723;place-content:center}}
-</style>
-<canvas id="arena"></canvas>
-<header><b id="mine"></b><span id="stage"></span><em id="enemy"></em><button id="pause">Ⅱ</button><button id="sound">音效 开</button></header>
+[hidden]{display:none!important}
+#game{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden}
+#game.sideways{transform:translate(-50%,-50%) rotate(90deg)}
+#game>*{position:absolute}
+#pad,#fire{width:min(14vmax,33vmin,168px)}
+#pad{left:max(1vmax,env(safe-area-inset-left))}
+#fire{right:max(1vmax,env(safe-area-inset-right))}
+.sideways #pad{left:2vmax}
+.sideways #fire{right:max(2vmax,env(safe-area-inset-bottom))}
+.sideways header{gap:2vmax}
+.sideways h1{font-size:clamp(28px,10vmin,65px)}
+@media(max-height:340px),(max-width:340px){header{gap:1vw;font-size:11px}button{padding:6px 8px}p{line-height:1.5}}
+
+#help{color:#ffd283;border-color:#977446;margin-right:auto}
+#help:disabled{opacity:.55}
+#game header{padding:0 2vmax;gap:1.5vmax;font-size:clamp(11px,1.65vmax,16px);white-space:nowrap}
+header button{padding:6px 1.2vmax}
+#menu.modal h1{font-size:clamp(20px,6vmin,40px);letter-spacing:.03em;margin:.5em 0}
+#menu.modal p{font-size:clamp(13px,3.6vmin,21px)}
+#menu.modal{background:#071521f5}
+#cancel{margin-right:12px;padding:.85em 2em}
+#go,#cancel{min-height:40px}
+#game header b,#game header em{overflow:hidden;text-overflow:ellipsis}
+@media(max-height:420px),(max-width:420px){#menu:not(.modal) h1{font-size:8vmin}#menu:not(.modal) p{font-size:clamp(11px,3.5vmin,14px);line-height:1.55}}</style>
+<main id="game"><canvas id="arena"></canvas>
+<header><button id="help">认怂 2</button><b id="mine"></b><span id="stage"></span><em id="enemy"></em><button id="pause">Ⅱ</button><button id="sound">音效 开</button></header>
 <div id="pad"><div id="nub"></div></div><button id="fire">开火</button>
-<section id="menu"><small>RICOCHET / DUEL</small><h1 id="titleText">折线战场</h1><p id="desc">薄荷绿是你　·　击毁红色守卫，连闯五关<br>左摇杆移动瞄准，右键开火，注意反弹自伤<br>键盘 WASD / 方向键移动　空格射击</p><button id="go">开始挑战　▶</button></section>
-<div id="rotate">↻　请横屏游玩</div>
+<section id="menu"><small>RICOCHET / DUEL</small><h1 id="titleText">折线战场</h1><p id="desc">薄荷绿是你　·　击毁红色守卫，连闯五关<br>左摇杆移动瞄准，右手开火，注意反弹自伤<br>为降低难度，AI 每 3 秒最多开火一次，场上最多 2 发<br>你每 0.4 秒可开火一次，场上最多 5 发<br>左上角「认怂」可加盾，每局限两次</p><div><button id="cancel" hidden>取消</button><button id="go">开始挑战　▶</button></div></section>
+</main>
 <script>
 'use strict';
 // Original standalone mobile client for the MIT maze project. Grid units, 120 ticks/s.
 const $=id=>document.getElementById(id), C=$('arena'), ctx=C.getContext('2d'), bg=document.createElement('canvas'),
  pi=Math.PI, D=pi*2, cos=Math.cos,sin=Math.sin,rand=Math.random, dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),
  pad=$('pad'),nub=$('nub'),menu=$('menu'),fire=$('fire');
+let uses=0;
 let W,H,level=1,grid,edges,links,player,bot,shots,items,clock,nextDrop,scale,particles,
  mode='intro',keys={},joy=null,held=null,audio,muted=false,loss=0,plan,aimAt;
 const speed=t=>t.boost>clock?3.08:2.2;
@@ -77,13 +99,14 @@ function move(t,x,y){
 }
 function init(){
  do{maze()}while(!edges.some(([a,b,c,d])=>((a-.5)*(H-1)-(b-.5)*(W-1))*((c-.5)*(H-1)-(d-.5)*(W-1))<=0&&a>0&&b>0&&a<W&&b<H));
- function tank(i,a,color){return {...center(i),a,color,shield:false,boost:0,sight:0,ready:0,vx:0,vy:0}}
+ function tank(i,a,color){return {...center(i),a,color,shield:0,bonus:0,boost:0,sight:0,ready:0,vx:0,vy:0}}
  player=tank(0,0,'#53f3c4');bot=tank(W*H-1,pi,'#ff7260');bot.ready=360;
- clock=aimAt=0;plan={x:0,y:0};shots=[];items=[];particles=[];nextDrop=960+rand()*840;resize()
+ uses=0;clock=aimAt=0;plan={x:0,y:0};shots=[];items=[];particles=[];nextDrop=960+rand()*840;resize()
 }
 // Cache actual flight coordinates so the planner and the rendered shell agree.
+const bulletSpeed=4.8*0.70, stride=bulletSpeed/120, muzzle=Math.ceil(.24/stride)-1;
 function path(t,a,count=600){
- let x=t.x,y=t.y,dx=cos(a)*.04,dy=sin(a)*.04,bounces=0,pass=t.ammo===4,inside=false;
+ let x=t.x,y=t.y,dx=cos(a)*stride,dy=sin(a)*stride,bounces=0,pass=t.ammo===4,inside=false;
  let data=new Float32Array((count+1)*2);
  for(let k=0;k<=count;k++){
   const nextX=x+dx,nextY=y+dy;
@@ -96,7 +119,7 @@ function path(t,a,count=600){
   y+=dy;
   }
   data[2*k]=x;data[2*k+1]=y;
-  if(k<6&&bounces)return null
+  if(k<=muzzle&&bounces)return null
  }
  return data
 }
@@ -104,7 +127,7 @@ function shoot(t,a,data){
  if(clock<t.ready||shots.filter(s=>s.t===t).length>=(t===bot?2:5))return;
  data=data||path(t,a);if(!data)return;
  t.a=a;t.ready=clock+(t===bot?360:48);
- shots.push({t,data,k:5,blast:t.ammo===3});t.ammo=0;tone(t===player?270:170)
+ shots.push({t,data,k:muzzle,clear:t.ammo!==3,blast:t.ammo===3});t.ammo=0;tone(t===player?270:170)
 }
 function route(){
  let from=cell(bot),goal=cell(player);
@@ -149,12 +172,12 @@ function attack(){
  aimAt=clock+(level===1?45:15);
  let best=Infinity,angle,hard=level>1||bot.sight>clock,range=hard?64:16;
  let direct=Math.atan2(player.y-bot.y,player.x-bot.x);
- let lead=Math.min(.8,dist(bot,player)/4.8);
+ let lead=Math.min(.8,dist(bot,player)/bulletSpeed);
  for(let i=-1;i<range;i++){
   let a=i<0?Math.atan2(player.y+player.vy*lead-bot.y,player.x+player.vx*lead-bot.x):direct+i*D/range;
   let p=path(bot,a,hard?240:120);if(!p)continue;
-  for(let k=7;k<p.length/2;k+=2){
-   let x=p[k*2],y=p[k*2+1],dt=Math.min(.85,(k-5)/120);
+  for(let k=muzzle+1;k<p.length/2;k+=2){
+   let x=p[k*2],y=p[k*2+1],dt=Math.min(.85,(k-muzzle)/120);
    if(k>10&&Math.hypot(x-bot.x,y-bot.y)<.29)break;
    let miss=Math.hypot(x-player.x-player.vx*dt,y-player.y-player.vy*dt);
    if(miss<.22&&miss+k*.0015<best){best=miss+k*.0015;angle=a}
@@ -190,7 +213,7 @@ function tick(){
  }
  for(let t of [player,bot])for(let i=items.length-1;i>=0;i--){
   let p=items[i];if(dist(p,t)>.42)continue;
-  if(!p.type)t.shield=true;
+  if(!p.type)t.shield=1;
   else if(p.type===1)t.boost=clock+600;
   else if(p.type===2)t.sight=clock+720;
   else t.ammo=p.type;
@@ -200,18 +223,26 @@ function tick(){
   let s=shots[i];s.k++;
   if(2*s.k>=s.data.length){shots.splice(i,1);continue}
   let pos={x:s.data[s.k*2],y:s.data[s.k*2+1]};
+  if(dist(s.t,pos)>(s.blast?.39:.233))s.clear=true;
   for(let t of [player,bot]){
-   if(dist(t,pos)>(s.blast ? .39 : .233)||s.t===t&&s.k<(s.blast?11:7))continue;
+   if(dist(t,pos)>(s.blast ? .39 : .233)||s.t===t&&!s.clear)continue;
    shots.splice(i,1);burst(t);tone(115,.33);
-   if(t.shield){t.shield=false;break}
+   if(t.bonus){t.bonus--;break}
+   if(t.shield){t.shield=0;break}
    if(t===player)loss++;
    mode=t===player?'loss':level===5?'done':'win';release();setTimeout(()=>panel(),350);return
   }
  }
  particles=particles.filter(p=>--p.life>0)
 }
+let sideways=false;
 function resize(){
- let ratio=Math.min(devicePixelRatio||1,2),unit=Math.min((innerWidth*.675)/(W+.3),(innerHeight-49)/(H+.3));
+ sideways=innerHeight>innerWidth;
+ const viewWidth=Math.max(innerWidth,innerHeight),viewHeight=Math.min(innerWidth,innerHeight);
+ const shell=$('game');
+ shell.className=sideways?'sideways':'';
+ shell.style.width=viewWidth+'px';shell.style.height=viewHeight+'px';
+ let ratio=Math.min(devicePixelRatio||1,2),unit=Math.min((viewWidth*.675)/(W+.3),(viewHeight-49)/(H+.3));
  unit=Math.max(1,unit);scale=ratio*unit;
  C.style.width=unit*(W+.3)+'px';C.style.height=unit*(H+.3)+'px';
  bg.width=C.width=Math.ceil((W+.3)*scale);bg.height=C.height=Math.ceil((H+.3)*scale);
@@ -245,7 +276,7 @@ function draw(){
  for(let t of [player,bot]){
   if(t===player&&mode==='loss'||t===bot&&['win','done'].includes(mode))continue;
   ctx.save();ctx.translate(t.x,t.y);ctx.rotate(t.a);
-  if(t.shield)dot(0,0,.32,'#7ecaff',true);
+  for(let n=0;n<t.shield+t.bonus;n++)dot(0,0,.31+n*.052,n?'#ffda79':'#7ecaff',true);
   if(t.boost>clock)dot(-.26,0,.08,'#ffbc46');
   ctx.fillStyle='#06131d';ctx.fillRect(-.215,-.198,.43,.396);
   ctx.fillStyle=t.color;
@@ -254,14 +285,35 @@ function draw(){
   dot(0,0,.13,'#071e28');dot(0,0,.095,t.color);dot(.024,-.027,.036,'#fff9');ctx.restore()
  }
  for(let p of particles){let d=(35-p.life)*.022;dot(p.x+cos(p.a)*d,p.y+sin(p.a)*d,.06*p.life/35,p.color)}
- let status=t=>[t.shield?'护盾':'',t.boost>clock?'加速':'',t.sight>clock?'瞄准':'',names[t.ammo]||''].filter(Boolean).join(' ');
+ let status=t=>[t.shield+t.bonus?'盾×'+(t.shield+t.bonus):'',t.boost>clock?'加速':'',t.sight>clock?'瞄准':'',names[t.ammo]||''].filter(Boolean).join(' ');
+ $('help').textContent=uses===2?'已认怂两次':'认怂 '+(2-uses);$('help').disabled=uses>=2;
  $('mine').textContent='你 '+status(player);$('enemy').textContent='AI '+status(bot)+' '+Math.max(0,(bot.ready-clock)/120).toFixed(1)+'s';
  $('stage').textContent='关卡 0'+level+' / 05 · '+(level===1?'训练':'精英');
 }
 function release(){
  joy=held=null;keys={};nub.style.transform=''
 }
+const ranks=['豆包','GPT 5.6','GPT 6','GPT 6.2','GPT 6.3 Astra'];
+function modal(title,desc,ok,cancel){
+ menu.className='modal';$('titleText').textContent=title;$('desc').textContent=desc;
+ $('go').textContent=ok;$('cancel').hidden=!cancel;$('cancel').textContent=cancel||'';
+ menu.hidden=false
+}
+function brief(){
+ mode='brief';draw();
+ modal('第 '+level+' 关  /  05','本关 AI 智力水平约等于'+ranks[level-1]+'（趣味评级）','进入战场　▶')
+}
+function resume(){
+ release();menu.hidden=true;mode='play';tone(650)
+}
+$('help').onclick=()=>{
+ if(mode!=='play'||uses>=2)return;
+ release();mode='assist';
+ modal('我承认我怂了，给我降低点难度','增加一层护盾，可挡一次敌弹或自己的反弹。剩余 '+(2-uses)+' 次。','确定','取消')
+};
+$('cancel').onclick=resume;
 function panel(){
+ menu.className='';$('cancel').hidden=true;
  let [title,label]=({pause:['战斗暂停','继续'],loss:['装甲被击穿','重试本关'],win:['守卫已击毁','下一关'],done:['五关通关','再来一次']})[mode];
  $('titleText').textContent=title;$('go').textContent=label;
  $('desc').textContent='第 '+level+' 关　·　阵亡 '+loss+' 次　·　留意反弹回来的炮弹';menu.hidden=false
@@ -272,15 +324,24 @@ $('sound').onclick=()=>{muted=!muted;$('sound').textContent=muted?'音效 关':'
 $('go').onclick=()=>{
  if(!audio&&window.AudioContext)audio=new AudioContext();
  audio?.resume();
+ if(mode==='assist'||mode==='again'){
+  if(uses<2){player.bonus++;uses++;draw()}
+  if(uses===1){
+   mode='again';modal('要不要再认怂一次？','已增加一层护盾。现在不加，稍后仍可使用。','再认怂一次','先不用');return
+  }
+  resume();return
+ }
+ if(mode==='brief'||mode==='pause'){resume();return}
  if(mode==='win')level++;
  if(mode==='done'){level=1;loss=0}
- if(mode!=='pause'&&mode!=='intro')init();
- mode='play';menu.hidden=true;tone(650)
+ if(mode!=='intro')init();
+ brief()
 };
 function stick(e){
  if(!joy||joy.id!==e.pointerId)return;
- let r=pad.getBoundingClientRect(),x=e.clientX-r.left-r.width/2,y=e.clientY-r.top-r.height/2,
- m=Math.hypot(x,y),f=Math.max(m,r.width*.29);
+ let r=pad.getBoundingClientRect(),x=e.clientX-r.left-r.width/2,y=e.clientY-r.top-r.height/2;
+ if(sideways)[x,y]=[y,-x];
+ let m=Math.hypot(x,y),f=Math.max(m,r.width*.29);
  joy.x=m<5?0:x/f;joy.y=m<5?0:y/f;
  nub.style.transform='translate('+joy.x*r.width*.27+'px,'+joy.y*r.width*.27+'px)'
 }
@@ -292,7 +353,7 @@ fire.onlostpointercapture=e=>{if(held===e.pointerId)held=null};
 window.onkeydown=e=>{if(e.code==='Escape')pauseGame();if(mode==='play'){keys[e.code]=true;if(e.code==='Space')e.preventDefault()}};
 window.onkeyup=e=>keys[e.code]=false;
 window.onblur=pauseGame;document.onvisibilitychange=()=>{if(document.hidden)pauseGame()};
-window.onresize=()=>{if(innerHeight>innerWidth)pauseGame();resize();draw()};
+window.onresize=()=>{if(sideways!==(innerHeight>innerWidth))release();resize();draw()};
 window.oncontextmenu=e=>e.preventDefault();
 let last=0,acc=0,paint=0;
 function frame(ms){
